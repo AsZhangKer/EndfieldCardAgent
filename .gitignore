@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+logs/
+samples/
+tests/
+spec/
+.idea/
+config.json
+.venv/
+tools/extract_templates.py
+
