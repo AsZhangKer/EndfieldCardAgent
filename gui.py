@@ -47,6 +47,7 @@ from core.templates import TemplateSet  # noqa: E402
 from core.vision import analyze_frame  # noqa: E402
 from platform_win.applog import (  # noqa: E402
     load_config,
+    resource_root,
     save_config,
     setup_logger,
     templates_dir,
@@ -91,6 +92,12 @@ class CardCounterApp(tk.Tk):
         self.cfg = load_config(DEFAULT_CFG)
 
         self.title(f"环带斗牌记牌器 v{__version__}")
+        ico = os.path.join(resource_root(), "assets", "icon.ico")
+        if os.path.isfile(ico):
+            try:
+                self.iconbitmap(ico)
+            except Exception:
+                pass
         self.overrideredirect(True)
         self.attributes("-topmost", True)
         self.attributes("-alpha", float(self.cfg["alpha"]))
@@ -559,8 +566,8 @@ class CardCounterApp(tk.Tk):
             t.configure(bg=bg, fg=cfg_t)
             c.configure(bg=bg, fg=cfg_c)
 
-        self.hist_left_lbl.configure(text=f"上家：{'  |  '.join(lh) if lh else '—'}")
-        self.hist_right_lbl.configure(text=f"下家：{'  |  '.join(rh) if rh else '—'}")
+        self.hist_left_lbl.configure(text=f"上家：{'  |  '.join(rh) if rh else '—'}")
+        self.hist_right_lbl.configure(text=f"下家：{'  |  '.join(lh) if lh else '—'}")
 
 
 def main() -> None:

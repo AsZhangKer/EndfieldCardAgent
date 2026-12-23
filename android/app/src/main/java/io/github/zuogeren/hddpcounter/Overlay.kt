@@ -304,8 +304,8 @@ class Overlay(
                 t.setTextColor(tfg)
                 c.setTextColor(cfg)
             }
-            histLeft?.text = "上家：${if (leftHist.isEmpty()) "—" else leftHist.joinToString("  |  ")}"
-            histRight?.text = "下家：${if (rightHist.isEmpty()) "—" else rightHist.joinToString("  |  ")}"
+            histLeft?.text = "上家：${if (rightHist.isEmpty()) "—" else rightHist.joinToString("  |  ")}"
+            histRight?.text = "下家：${if (leftHist.isEmpty()) "—" else leftHist.joinToString("  |  ")}"
         }
     }
 

@@ -192,7 +192,7 @@ class GameStateMachine(
                 val (unrec, passed) = flags
                 val curBadge = obs.badges[seat]
                 val prevBadge = lastBadge[seat]
-                val seatCn = if (seat == "left") "上家" else "下家"
+                val seatCn = if (seat == "left") "下家" else "上家"
 
                 if (passed && played.isEmpty() && unrec == 0) {
                     pendingPlay[seat] = null

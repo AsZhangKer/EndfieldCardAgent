@@ -726,7 +726,8 @@ def analyze_frame(
     revealed = top_cards_revealed(frame, layout)
     landlord_cnt = sum(1 for v in roles.values() if v == ROLE_LANDLORD)
 
-    if revealed or (roles["left"] and roles["right"] and landlord_cnt <= 1):
+    has_all_roles = all(roles[k] is not None for k in ("left", "right", "bottom"))
+    if revealed or (has_all_roles and landlord_cnt == 1):
         phase = PHASE_PLAYING
     elif seam_cnt >= 14:
         phase = PHASE_CALLING

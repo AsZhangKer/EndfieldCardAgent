@@ -722,8 +722,9 @@ object Vision {
         val (hand, seamCnt, handUnrec) = readMyHand(bmp, tpl, lay)
         val revealed = topCardsRevealed(bmp, lay)
         val landlordCnt = roles.values.count { it == Roles.LANDLORD }
+        val hasAllRoles = roles["left"] != null && roles["right"] != null && roles["bottom"] != null
         val phase = when {
-            revealed || (roles["left"] != null && roles["right"] != null && landlordCnt <= 1) -> Phases.PLAYING
+            revealed || (hasAllRoles && landlordCnt == 1) -> Phases.PLAYING
             seamCnt >= 14 -> Phases.CALLING
             else -> Phases.UNKNOWN
         }

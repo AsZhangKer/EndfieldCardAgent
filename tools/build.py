@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def main() -> int:
+    icon_path = os.path.join(ROOT, "assets", "icon.ico")
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
@@ -21,7 +22,9 @@ def main() -> int:
         "--onefile",
         "--windowed",
         "--name", "hddp-card-counter",
+        "--icon", icon_path,
         "--add-data", f"{os.path.join(ROOT, 'templates')}{os.pathsep}templates",
+        "--add-data", f"{os.path.join(ROOT, 'assets')}{os.pathsep}assets",
         "--exclude-module", "matplotlib",
         "--exclude-module", "scipy",
         "--exclude-module", "pandas",

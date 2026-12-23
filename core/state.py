@@ -176,7 +176,7 @@ class GameStateMachine:
             ):
                 cur_badge = obs.badges.get(seat)
                 prev_badge = self._last_badge.get(seat)
-                seat_cn = "上家" if seat == "left" else "下家"
+                seat_cn = "下家" if seat == "left" else "上家"
 
                 # 对手「放弃」
                 if passed and not played and unrec == 0:
