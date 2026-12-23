@@ -1,0 +1,12 @@
+{
+  "base_url": "http://localhost:58378/v1",
+  "api_key": "YOUR_API_KEY",
+  "model": "deepseek-chat",
+  "thinking": {
+    "type": "disabled"
+  },
+  "reasoning_effort": null,
+  "timeout_s": 5,
+  "temperature": 0.2,
+  "max_tokens": 500
+}

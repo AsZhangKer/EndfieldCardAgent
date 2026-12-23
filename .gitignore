@@ -17,3 +17,12 @@ android/build/
 android/app/build/
 promo/
 
+# 运行产物与本地私有配置（不要提交）
+recordings/
+mcp_server/shots/
+ui_settings.json
+粘贴*.txt
+llm.local.example.json.tmp
+
+
+llm.local.json

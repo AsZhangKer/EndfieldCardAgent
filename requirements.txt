@@ -1,9 +1,10 @@
 # ---- 运行依赖 ----
-# 需 Python 3.9+（pip install -r requirements.txt）
+# 需 Windows + Python 3.10+（pip install -r requirements.txt）
 mss>=10
 numpy>=1.26
 opencv-python>=4.8
 pywin32>=306
+mcp>=1.0
 
 # ---- 开发/打包可选 ----
 # pillow>=10
