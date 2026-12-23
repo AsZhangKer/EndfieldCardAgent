@@ -82,7 +82,18 @@ pip install pyinstaller
 python tools/build.py
 ```
 
-产物位于 `dist/hddp-card-counter/`（不强制请求 UAC 提权）。
+产物位于 `dist/hddp-card-counter.exe`（单文件，不强制请求 UAC 提权）。
+
+### 安卓端（`android/`）
+
+纯 Kotlin + Android Bitmap 实现（无需 OpenCV `.so`、无障碍或 Shizuku 权限），复用同一套 `templates/` 资产，支持移动端独立布局标定（按高度铺满分锚边适配 16:9 / 19.5:9 / 20:9 等横屏手机）。
+
+```powershell
+cd android
+gradle :app:testDebugUnitTest :app:assembleRelease
+```
+
+产物位于 `android/app/build/outputs/apk/release/app-release.apk`。
 
 ---
 
@@ -107,3 +118,9 @@ python tools/crop_templates.py --pass-image <截图路径> --pass-side right --t
 
 - 游戏请保持 **16:9 比例**（720p / 900p / 1080p / 1440p / 4K 均可），并使用**窗口化或无边框全屏**，独占全屏会遮挡置顶悬浮窗。
 - 抓屏依赖屏幕可见画面，请勿最小化或用其他不透明窗口遮住游戏牌桌。
+
+---
+
+## 许可协议
+
+本项目采用自定义源码可用协议 **MPL-2.0NA-1.3**（`SPDX-License-Identifier: LicenseRef-MPL-2.0NA-1.3`，非 OSI 认证的原始 MPL-2.0），完整条款见 [LICENSE](LICENSE)（来源：[MPL-2.0_NA.md](https://github.com/48ytw4q7zg-sudo/all_license_na/blob/main/licenses/MPL-2.0_NA.md)）。

@@ -11,4 +11,8 @@ spec/
 config.json
 .venv/
 tools/extract_templates.py
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
 
