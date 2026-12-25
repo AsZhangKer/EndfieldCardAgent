@@ -44,20 +44,38 @@ class GlobalHotkeys:
         return list(self.failed_keys)
 
     def stop(self) -> None:
-        if self._tid:
+        t, tid = self._thread, self._tid
+        if tid:
             try:
-                ctypes.windll.user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
+                u32 = ctypes.windll.user32
+                u32.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
+                u32.PostThreadMessageW.restype = wt.BOOL
+                for _ in range(10):
+                    u32.PostThreadMessageW(int(tid), WM_QUIT, 0, 0)
+                    if t is not None and t.is_alive():
+                        t.join(timeout=0.12)
+                    if t is None or not t.is_alive():
+                        break
             except Exception:
-                pass
-        if self._thread:
-            self._thread.join(timeout=1.0)
+                if t is not None:
+                    try:
+                        t.join(timeout=0.2)
+                    except Exception:
+                        pass
         self._thread = None
         self._tid = None
 
     def _run(self) -> None:
         u32 = ctypes.windll.user32
         k32 = ctypes.windll.kernel32
+        u32.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
+        u32.UnregisterHotKey.argtypes = [wt.HWND, ctypes.c_int]
         self._tid = int(k32.GetCurrentThreadId())
+        msg = wt.MSG()
+        try:
+            u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        except Exception:
+            pass
         id_to_cb: dict[int, Callable[[], None]] = {}
         self.failed_keys = []
         hid = 1
@@ -74,7 +92,6 @@ class GlobalHotkeys:
                 self.failed_keys.append(key_name)
         self._ready.set()
 
-        msg = wt.MSG()
         try:
             while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
                 if msg.message == WM_HOTKEY:

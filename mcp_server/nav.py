@@ -283,6 +283,9 @@ def leave_game(timeout_s: float = 25.0) -> dict:
             "elapsed": round(time.time() - t0, 2)}
 
 
+ME_CLAIM_DELAY_S = 3.25  # 起始夺权是自己时，按钮出现过早，首次点夺权前先等 3.25s
+
+
 def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
     """处理一帧夺权状态（可离线重放/单测）。返回要执行的动作列表。
 
@@ -290,6 +293,7 @@ def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
     """
     events: list[str] = []
     phase = st["phase"]
+    now = time.time()
     # 起始夺权玩家高亮（需连续 2 帧一致防抖）
     hl = st.get("start_highlight")
     if phase == "start_select" and hl:
@@ -305,7 +309,6 @@ def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
         ok_hand = (st.get("n_hand", 0) == 17 and len(ranks) == 17
                    and all(r is not None for r in ranks))
         sig = tuple(ranks) if ok_hand else None
-        now = time.time()
         if sig is not None:
             if mem.get("pending_sig") != sig:
                 mem["pending_sig"] = sig
@@ -320,6 +323,28 @@ def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
                     f"倾向:{'夺权' if mem['want'] else '放弃'}（{dec['reason']}）")
         else:
             mem["pending_sig"] = None
+
+    # 起始夺权是我：从首次看到我的夺权按钮画面开始计时，首次夺权延迟 3.25s 再点
+    if (phase == "claim" and st.get("my_turn") and mem.get("start_seat") == "me"
+            and int(mem.get("claim_clicks", 0)) == 0
+            and mem.get("me_claim_since") is None):
+        mem["me_claim_since"] = now
+
+    # 上一轮夺权已点过，且我的按钮已经消失 ≥0.18s：允许下一次夺权机会再次点击
+    # （例如我夺权后别人又夺权，游戏再次轮到我夺权；过渡画面 / claim 阶段都算按钮已消失）
+    if mem.get("clicked"):
+        my_claim_turn = (phase == "claim" and bool(st.get("my_turn")))
+        if (not my_claim_turn) and phase != "playing":
+            if mem.get("turn_left_since") is None:
+                mem["turn_left_since"] = now
+            elif now - float(mem["turn_left_since"]) >= 0.18:
+                mem["clicked"] = False
+                mem["turn_left_since"] = None
+                mem["claim_round"] = int(mem.get("claim_round", 0)) + 1
+                events.append("本轮夺权结束，等待下一次夺权机会")
+        else:
+            mem["turn_left_since"] = None
+
     # 轮到我夺权（按钮亮起）：沿用发牌结束稳定后的决定，避免按钮瞬间重读漏牌翻案
     if phase == "claim" and st.get("my_turn") and not mem.get("clicked"):
         cl = st.get("claim") or {}
@@ -332,14 +357,33 @@ def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
         dec["earlier_claimed"] = pills_any
         if dec.get("action") == "warlord" and pills_any:
             dec["reason"] = (dec.get("reason") or "") + "（顺位靠后仍尝试夺权）"
+        clicks = int(mem.get("claim_clicks", 0))
+        if dec.get("action") == "warlord" and mem.get("start_seat") == "me" and clicks == 0:
+            since = mem.get("me_claim_since")
+            if since is None:
+                since = now
+                mem["me_claim_since"] = now
+            remain = ME_CLAIM_DELAY_S - (now - float(since))
+            if remain > 0:
+                if not mem.get("me_delay_logged"):
+                    mem["me_delay_logged"] = True
+                    events.append(
+                        f"起始夺权是我，按钮出现过早，等待 {ME_CLAIM_DELAY_S:.2f}s 后再点【夺权】")
+                return events
+        if clicks > 0:
+            dec["reason"] = (dec.get("reason") or "") + f"（第 {clicks + 1} 次夺权仍继续抢）"
         mem["clicked"] = True
+        mem["claim_acted"] = True
+        mem["claim_clicks"] = clicks + 1
         mem["final"] = dec
-        events.append(f"轮到我夺权 → {'点击【夺权】' if dec['action']=='warlord' else '点击【放弃】'}"
+        mem["turn_left_since"] = None
+        prefix = "再次轮到我夺权" if clicks > 0 else "轮到我夺权"
+        events.append(f"{prefix} → {'点击【夺权】' if dec['action']=='warlord' else '点击【放弃】'}"
                       f"（{dec['reason']}）")
         return events + [dec["action"]]
-    # 全员放弃 → 重新发牌（上一轮已点过，又连续 ≥0.35s 处于选起始/发牌阶段才算）
-    if mem.get("clicked") and phase in ("start_select", "dealing"):
-        now = time.time()
+
+    # 全员放弃 → 重新发牌（本轮已行动过，又连续 ≥0.35s 处于选起始/发牌阶段才算）
+    if mem.get("claim_acted") and phase in ("start_select", "dealing"):
         if mem.get("redeal_since") is None:
             mem["redeal_since"] = now
         if now - float(mem["redeal_since"]) >= 0.35:
@@ -355,6 +399,12 @@ def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
             mem["pending_sig"] = None
             mem["redeal_since"] = None
             mem["redeal_counted"] = True
+            mem["me_claim_since"] = None
+            mem["me_delay_logged"] = False
+            mem["turn_left_since"] = None
+            mem["claim_clicks"] = 0
+            mem["claim_round"] = 0
+            mem["claim_acted"] = False
             return events
     else:
         mem["redeal_since"] = None

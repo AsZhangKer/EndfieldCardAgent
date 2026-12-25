@@ -189,7 +189,16 @@ class GlobalHotkey:
         def run():
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
+            user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int,
+                                              wintypes.UINT, wintypes.UINT]
+            user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
             self.tid = int(kernel32.GetCurrentThreadId())
+            # 先取一次消息，确保本线程的消息队列已建立，stop() 的 WM_QUIT 才不会被丢掉
+            peek = wintypes.MSG()
+            try:
+                user32.PeekMessageW(ctypes.byref(peek), None, 0, 0, 0)
+            except Exception:
+                pass
             if not user32.RegisterHotKey(None, self.HOTKEY_ID,
                                          mods | self.MOD_NOREPEAT, vk):
                 self.ok, self.error = False, "注册失败（快捷键可能被其他程序占用）"
@@ -217,12 +226,23 @@ class GlobalHotkey:
         return self.ok
 
     def stop(self) -> None:
-        if self.thread is not None and self.thread.is_alive() and self.tid:
+        t, tid = self.thread, self.tid
+        if t is not None and t.is_alive() and tid:
             try:
-                ctypes.windll.kernel32.PostThreadMessageW(self.tid, self.WM_QUIT, 0, 0)
+                u32 = ctypes.windll.user32
+                u32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT,
+                                                   wintypes.WPARAM, wintypes.LPARAM]
+                u32.PostThreadMessageW.restype = wintypes.BOOL
+                for _ in range(10):
+                    u32.PostThreadMessageW(int(tid), self.WM_QUIT, 0, 0)
+                    t.join(timeout=0.12)
+                    if not t.is_alive():
+                        break
             except Exception:
-                pass
-            self.thread.join(timeout=1.0)
+                try:
+                    t.join(timeout=0.2)
+                except Exception:
+                    pass
         self.thread = None
         self.tid = 0
         self.ok = False
@@ -270,9 +290,9 @@ class HotkeyRecorder:
                     if time.time() - t0 > timeout:
                         on_cancel(True)
                         return
-                    ctrl = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
-                    alt = bool(user32.GetAsyncKeyState(0x12) & 0x8000)
-                    shift = bool(user32.GetAsyncKeyState(0x10) & 0x8000)
+                    ctrl = any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x11, 0xA2, 0xA3))
+                    alt = any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x12, 0xA4, 0xA5))
+                    shift = any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0xA0, 0xA1))
                     win = bool(user32.GetAsyncKeyState(0x5B) & 0x8000) or \
                           bool(user32.GetAsyncKeyState(0x5C) & 0x8000)
                     hit_vk = hit_name = None
@@ -798,6 +818,10 @@ class AIConsole:
                     self._log_live(item[1])
                 elif kind == "hotkey_recorded":
                     self.capturing_hotkey = False
+                    try:
+                        self.hotkey_recorder.stop()
+                    except Exception:
+                        pass
                     combo = str(item[1]).strip()
                     if combo:
                         self.var_hotkey.set(combo)
@@ -808,6 +832,10 @@ class AIConsole:
                         self._register_hotkey(quiet=True)
                 elif kind == "hotkey_capture_cancel":
                     self.capturing_hotkey = False
+                    try:
+                        self.hotkey_recorder.stop()
+                    except Exception:
+                        pass
                     timed_out = bool(item[1])
                     self.lbl_hotkey_state.configure(
                         text="录入超时，已取消" if timed_out else "已取消录入", fg=ORANGE if timed_out else DIM)
