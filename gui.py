@@ -525,7 +525,7 @@ class CardCounterApp(tk.Tk):
                 self.elevated_warning = bool(payload)
                 if self.elevated_warning and not is_admin():
                     self.btn_elev.pack(side="left", padx=(3, 0), before=self.btn_hist)
-                    self.logger.warning("检测到游戏为管理员进程，Windows UIPI 会拦截普通权限全局热键；可点「提权」或使用 启动管理员.bat。")
+                    self.logger.warning("检测到游戏为管理员进程，Windows UIPI 会拦截普通权限全局热键；可点「提权」或以管理员身份重新运行本程序。")
                     if self.sm.phase == "idle" and not self.click_through:
                         self.status_lbl.configure(text="热键受限：游戏为管理员权限，点「提权」恢复", fg=FG_WARN)
                 else:

@@ -22,13 +22,13 @@ import os
 import cv2
 import numpy as np
 
+from . import paths, rules  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-TEMPLATE_DIR = os.path.join(ROOT, "templates")
+ROOT = paths.app_dir()
+TEMPLATE_DIR = paths.resource_path("templates")
 
 BASE_W, BASE_H = 1600, 900
-
-from . import rules  # noqa: E402
 
 _tpl_set = None
 

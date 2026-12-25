@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import time
 
-from . import eventlog, vision, winio
+from . import eventlog, paths, vision, winio
 from .ocr import get_bridge
 
 # 固定按钮点击点（1600×900 实测）
@@ -364,7 +364,7 @@ def claim_state_machine_step(st: dict, mem: dict) -> list[str]:
 def auto_claim(dry_run: bool = False, timeout_s: float = 50.0) -> dict:
     """实时监视牌桌直到完成夺权决定（轮到自己立即点按钮）。"""
     import cv2
-    shots_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shots")
+    shots_dir = os.path.join(paths.app_dir(), "mcp_server", "shots")
     os.makedirs(shots_dir, exist_ok=True)
     t0 = time.time()
     mem: dict = {}

@@ -5,7 +5,7 @@
   可出牌/无牌可出、夺权黄标、身份徽章。
 - 同时 tail logs/events.jsonl（MCP 服务写入的操作日志：进入游戏、夺权、点击…）滚动显示。
 
-启动：python tools/debug_window.py   （或双击 启动调试窗口.bat）
+启动：python tools/debug_window.py
 """
 from __future__ import annotations
 

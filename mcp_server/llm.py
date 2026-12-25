@@ -14,10 +14,9 @@ import time
 import urllib.request
 from collections import Counter
 
-from . import rules
+from . import paths, rules
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+ROOT = paths.app_dir()
 CONF_FILE = os.path.join(ROOT, "llm.local.json")
 
 DEFAULT_CONF = {

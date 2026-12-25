@@ -21,8 +21,10 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from . import paths
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-WORKER_PS1 = os.path.join(HERE, "ocr_worker.ps1")
+WORKER_PS1 = paths.resource_path("mcp_server", "ocr_worker.ps1")
 SENTINEL = "<<<END>>>"
 
 

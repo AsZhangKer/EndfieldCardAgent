@@ -30,8 +30,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from mcp_server import llm as llm_mod  # noqa: E402
+from mcp_server import llm as llm_mod, paths  # noqa: E402
 
+ROOT = paths.app_dir()
+APP_ENTRY = os.path.join(ROOT, "app_entry.py")
 AUTO_PLAY = os.path.join(ROOT, "tools", "auto_play.py")
 LLM_CONF = os.path.join(ROOT, "llm.local.json")
 UI_CONF = os.path.join(ROOT, "ui_settings.json")
@@ -57,6 +59,13 @@ BLUE = "#93a8b8"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+def _child_cmd(*args: str) -> list[str]:
+    """拉起自动对局/离场子进程：打包后调用同一个 exe，源码运行时调用 app_entry.py。"""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *args]
+    return [sys.executable, "-u", APP_ENTRY, *args]
 
 FONT_UI = ("Microsoft YaHei UI", 9)
 FONT_UI_B = ("Microsoft YaHei UI", 9, "bold")
@@ -746,7 +755,7 @@ class AIConsole:
         except OSError:
             pass
         mode = self._current_mode()
-        cmd = [sys.executable, "-u", AUTO_PLAY, str(rounds), str(int(max_play)), mode]
+        cmd = _child_cmd("--auto-play", str(rounds), str(int(max_play)), mode)
         self._save_ui_settings()
         try:
             self.proc = subprocess.Popen(
@@ -863,13 +872,9 @@ class AIConsole:
         self._save_ui_settings()
 
     def _leave_game_async(self) -> None:
-        code = (
-            "import sys; sys.path.insert(0, r'%s'); import time; time.sleep(0.3);"
-            "from mcp_server import nav; nav.leave_game(12)" % ROOT.replace("'", "\\'")
-        )
         def run():
             try:
-                subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                subprocess.run(_child_cmd("--leave-game", "12"), cwd=ROOT,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                encoding="utf-8", errors="replace", timeout=25,
                                creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
@@ -1088,13 +1093,19 @@ def _ensure_admin() -> bool:
     if os.environ.get("HD_CC_NO_ELEVATE") == "1":
         return True
     if os.environ.get("HD_CC_ELEVATED_TRY") == "1":
+        how = ("请右键「EndfieldCardAgent.exe」选择“以管理员身份运行”。"
+               if getattr(sys, "frozen", False)
+               else "请右键「启动AI助手.bat」选择“以管理员身份运行”。")
         ctypes.windll.user32.MessageBoxW(
-            0, "启动失败：当前仍不是管理员权限。\n请右键「启动AI助手.bat」选择“以管理员身份运行”。",
+            0, "启动失败：当前仍不是管理员权限。\n" + how,
             "环带斗牌 AI 控制台", 0x10)
         return False
     os.environ["HD_CC_ELEVATED_TRY"] = "1"
-    script = os.path.abspath(__file__)
-    params = subprocess.list2cmdline([script, *sys.argv[1:]])
+    if getattr(sys, "frozen", False):
+        params = subprocess.list2cmdline(sys.argv[1:])
+    else:
+        script = os.path.abspath(__file__)
+        params = subprocess.list2cmdline([script, *sys.argv[1:]])
     try:
         r = ctypes.windll.shell32.ShellExecuteW(
             None, "runas", sys.executable, params, ROOT, 1)
@@ -1102,10 +1113,14 @@ def _ensure_admin() -> bool:
         r = 0
     if r > 32:
         return False  # 已启动管理员实例，原进程退出
+    if getattr(sys, "frozen", False):
+        how = ("请右键「EndfieldCardAgent.exe」选择“以管理员身份运行”，\n"
+               "或在系统权限提示中点“是”。")
+    else:
+        how = ("请双击「启动AI助手.bat」并在 UAC 提示中点“是”，\n"
+               "或右键「启动AI助手.bat」选择“以管理员身份运行”。")
     ctypes.windll.user32.MessageBoxW(
-        0, "启动失败：点击游戏窗口需要管理员权限。\n"
-           "请双击「启动AI助手.bat」并在 UAC 提示中点“是”，\n"
-           "或右键「启动AI助手.bat」选择“以管理员身份运行”。",
+        0, "启动失败：点击游戏窗口需要管理员权限。\n" + how,
         "环带斗牌 AI 控制台", 0x10)
     return False
 

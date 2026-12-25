@@ -10,6 +10,9 @@ from . import eventlog, rules, vision, winio
 
 PLAY_BTN = (1390, 832)     # 右下橄榄色【出牌】
 PASS_BTN = (240, 835)      # 左下深灰【不出】/ 橙色【放弃】
+FAST_HOLD_MS = 16          # 选牌/出牌按下时长（短按足够触发 UI，减少等待）
+FAST_MOVE_DELAY_MS = 8     # 鼠标移到目标后的稳定时间
+FAST_GAP_S = 0.02          # 连续选两张牌之间的间隔
 
 
 def _card_top(frame, slot: dict):
@@ -52,7 +55,8 @@ def _lifted(frame, slot: dict) -> bool:
 
 def _click_card(frame, slot: dict, y: int = 660) -> dict:
     cx = (slot["x1"] + slot["x2"]) // 2
-    return winio.click_frame(frame, cx, y)
+    return winio.click_frame(frame, cx, y, hold_ms=FAST_HOLD_MS,
+                             move_delay_ms=FAST_MOVE_DELAY_MS)
 
 
 def _lifted_runs(frame) -> list[tuple[int, int]]:
@@ -91,7 +95,7 @@ def _any_lifted(frame) -> bool:
     return bool(_lifted_runs(frame))
 
 
-def _clear_selection(max_rounds: int = 4) -> bool:
+def _clear_selection(max_rounds: int = 3) -> bool:
     """若当前有选中的牌，按抬升白带逐张点回去取消。返回是否已清空。"""
     for rnd in range(max_rounds):
         f = winio.capture(require_foreground=False)
@@ -100,15 +104,25 @@ def _clear_selection(max_rounds: int = 4) -> bool:
             return True
         for a, b in runs:
             cx = (a + b) // 2
-            winio.click_frame(f, cx, 660 if rnd % 2 == 0 else 672)
-            time.sleep(0.10)
-        time.sleep(0.30)
+            winio.click_frame(f, cx, 660 if rnd % 2 == 0 else 672,
+                              hold_ms=FAST_HOLD_MS, move_delay_ms=FAST_MOVE_DELAY_MS)
+            time.sleep(FAST_GAP_S)
+        deadline = time.monotonic() + 0.28
+        while time.monotonic() < deadline:
+            time.sleep(0.035)
+            f = winio.capture(require_foreground=False)
+            if not _lifted_runs(f.frame):
+                return True
     f = winio.capture(require_foreground=False)
     return not _lifted_runs(f.frame)
 
 
-def play_cards(cards, verify: bool = True) -> dict:
-    """按牌面列表选牌并出牌。cards: ["Q","Q"] 等。"""
+def play_cards(cards, verify: bool = True, cached_state: dict | None = None,
+               cached_frame=None) -> dict:
+    """按牌面列表选牌并出牌。cards: ["Q","Q"] 等。
+
+    cached_state/cached_frame 可传入模型决策前刚抓到的画面状态，省去出牌前再一次分析。
+    """
     t0 = time.time()
     try:
         need = [rules.parse_rank(c) for c in cards]
@@ -120,14 +134,25 @@ def play_cards(cards, verify: bool = True) -> dict:
     if combo is None:
         return {"ok": False, "error": f"不是合法牌型：{cards}"}
 
-    f = winio.capture(require_foreground=False)
-    st = vision.analyze_fast(f.frame)
-    if st["phase"] != "playing" or not st["my_turn"]:
-        return {"ok": False, "error": f"未轮到我出牌（phase={st['phase']} my_turn={st['my_turn']}）"}
-    slots = st["slots"]
-    ranks = st["hand_ranks"]
-    if not slots:
-        return {"ok": False, "error": "手牌槽位识别为空"}
+    use_cache = bool(
+        cached_state and cached_frame is not None
+        and cached_state.get("phase") == "playing" and cached_state.get("my_turn")
+        and cached_state.get("slots")
+        and len(cached_state.get("hand_ranks") or []) == len(cached_state.get("slots") or [])
+    )
+    if use_cache:
+        f, st = cached_frame, cached_state
+        slots = st["slots"]
+        ranks = st["hand_ranks"]
+    else:
+        f = winio.capture(require_foreground=False)
+        st = vision.analyze_fast(f.frame)
+        if st["phase"] != "playing" or not st["my_turn"]:
+            return {"ok": False, "error": f"未轮到我出牌（phase={st['phase']} my_turn={st['my_turn']}）"}
+        slots = st["slots"]
+        ranks = st["hand_ranks"]
+        if not slots:
+            return {"ok": False, "error": "手牌槽位识别为空"}
     # 先清掉已有选中（按抬升白带，不依赖槽位分组）
     if _any_lifted(f.frame):
         if not _clear_selection():
@@ -152,31 +177,34 @@ def play_cards(cards, verify: bool = True) -> dict:
         wanted.append(pool.pop(0))
     wanted = sorted(set(wanted))
 
-    # 逐张点击
-    for i in wanted:
+    # 逐张快速点击（牌间 20ms，不再等待外部助手）
+    for idx, i in enumerate(wanted):
         _click_card(f, slots[i])
-        time.sleep(0.07)
-    time.sleep(0.20)
-    # 抬升动画约 0.3~0.5s：先连续复查，别过早判定“没选中”再补点把已选点掉
+        if idx + 1 < len(wanted):
+            time.sleep(FAST_GAP_S)
+    # 抬升动画：高频轮询，全部抬起立刻点出牌
     f2 = winio.capture(require_foreground=False)
-    missing = list(wanted)
-    for _ in range(5):
+    missing = [i for i in wanted if not _lifted(f2.frame, slots[i])]
+    deadline = time.monotonic() + 0.60
+    while missing and time.monotonic() < deadline:
+        time.sleep(0.035)
+        f2 = winio.capture(require_foreground=False)
         missing = [i for i in wanted if not _lifted(f2.frame, slots[i])]
-        if not missing:
-            break
-        time.sleep(0.16)
-        f2 = winio.capture(require_foreground=False)
     if missing:
-        f2 = winio.capture(require_foreground=False)
+        # 用当前槽位快速补点缺的牌
         slots2 = vision.hand_slots(f2.frame)
-        missing = [i for i in missing if i < len(slots) and not _lifted(f2.frame, slots[i])]
         for i in missing:
             if i < len(slots2):
                 _click_card(f2, slots2[i], y=660)
-            time.sleep(0.08)
-        time.sleep(0.42)
+                time.sleep(FAST_GAP_S)
+        deadline = time.monotonic() + 0.35
+        time.sleep(0.03)
         f2 = winio.capture(require_foreground=False)
-        missing = [i for i in wanted if i < len(slots) and not _lifted(f2.frame, slots[i])]
+        missing = [i for i in wanted if not _lifted(f2.frame, slots[i])]
+        while missing and time.monotonic() < deadline:
+            time.sleep(0.035)
+            f2 = winio.capture(require_foreground=False)
+            missing = [i for i in wanted if not _lifted(f2.frame, slots[i])]
         if missing:
             try:
                 import cv2
@@ -192,19 +220,34 @@ def play_cards(cards, verify: bool = True) -> dict:
             return {"ok": False, "error": f"选牌未生效（缺 {missing}），已清选",
                     "wanted": wanted, "hand": st["hand"]}
     # 点出牌
-    r = winio.click_frame(f2, *PLAY_BTN)
-    time.sleep(0.30)
-    f3 = winio.capture(require_foreground=False)
-    st3 = vision.analyze_fast(f3.frame)
-    ok = (st3["phase"] != "playing") or (not st3["my_turn"]) or \
-         (st3["n_hand"] < st["n_hand"])
-    if not ok and st3["phase"] == "playing" and st3["my_turn"]:
-        time.sleep(0.12)
-        r = winio.click_frame(winio.capture(require_foreground=False), *PLAY_BTN)
-        time.sleep(0.34)
+    want_drop = len(need)
+
+    def _played_ok(stn: dict) -> bool:
+        # 不能只看 my_turn=False（可能是我们超时被自动过牌）；必须看到手牌实际减少
+        return (stn["phase"] != "playing") or (stn["n_hand"] <= st["n_hand"] - want_drop)
+
+    r = winio.click_frame(f2, *PLAY_BTN, hold_ms=24, move_delay_ms=10)
+    deadline = time.monotonic() + 0.42
+    first = True
+    while True:
+        time.sleep(0.055 if first else 0.035)
+        first = False
         f3 = winio.capture(require_foreground=False)
         st3 = vision.analyze_fast(f3.frame)
-        ok = (st3["phase"] != "playing") or (not st3["my_turn"]) or              (st3["n_hand"] < st["n_hand"])
+        ok = _played_ok(st3)
+        if ok or time.monotonic() >= deadline:
+            break
+    if not ok and st3["phase"] == "playing" and st3["my_turn"]:
+        time.sleep(0.04)
+        r = winio.click_frame(f3, *PLAY_BTN, hold_ms=24, move_delay_ms=10)
+        deadline = time.monotonic() + 0.38
+        while True:
+            time.sleep(0.04)
+            f3 = winio.capture(require_foreground=False)
+            st3 = vision.analyze_fast(f3.frame)
+            ok = _played_ok(st3)
+            if ok or time.monotonic() >= deadline:
+                break
     res = {
         "ok": bool(ok),
         "played": [rules.LABEL[r_] for r_ in need],
@@ -231,11 +274,16 @@ def pass_turn() -> dict:
     st = vision.analyze_fast(f.frame)
     if st["phase"] != "playing" or not st["my_turn"]:
         return {"ok": False, "error": f"未轮到我（phase={st['phase']} my_turn={st['my_turn']}）"}
-    r = winio.click_frame(f, *PASS_BTN)
-    time.sleep(0.26)
-    f2 = winio.capture(require_foreground=False)
-    st2 = vision.analyze_fast(f2.frame)
-    ok = (st2["phase"] != "playing") or (not st2["my_turn"])
+    r = winio.click_frame(f, *PASS_BTN, hold_ms=24, move_delay_ms=10)
+    deadline = time.monotonic() + 0.36
+    st2 = st
+    while True:
+        time.sleep(0.035)
+        f2 = winio.capture(require_foreground=False)
+        st2 = vision.analyze_fast(f2.frame)
+        ok = (st2["phase"] != "playing") or (not st2["my_turn"])
+        if ok or time.monotonic() >= deadline:
+            break
     eventlog.emit("action", f"不出/放弃 → {'成功' if ok else '失败'}", ok=bool(ok))
     return {"ok": bool(ok), "via": r.get("via"),
             "after": {"phase": st2["phase"], "my_turn": st2["my_turn"],

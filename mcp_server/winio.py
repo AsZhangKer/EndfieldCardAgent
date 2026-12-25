@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""窗口抓屏与输入注入（服务内部直接调用，避免走 MaaEnd MCP 往返 / 落盘 PNG）。
+"""窗口抓屏与输入注入（服务内部直接调用，不写盘 PNG）。
 
 - 抓屏：GDI BitBlt(WindowRect) -> numpy BGR 数组，毫秒级，不写磁盘。
-- 输入：优先转发到 MaaEnd 的提权助手 http://127.0.0.1:47811（Endfield 以高完整性运行，
-  普通权限 SendInput 会被 UIPI 丢弃）；助手不可用时退回本进程 SendInput / SetCursorPos。
+- 输入：本进程直接 SendInput / SetCursorPos（Endfield 以高完整性运行，
+  因此控制台需以管理员权限启动；非管理员会明确报错）。
 - 坐标约定：对外统一使用「截图内坐标」（原点 = 窗口左上角，与抓到的帧一致）；
   真正点击前再按最新窗口位置换算成屏幕像素，窗口移动也不会点错。
 """
@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
-import json
 import time
-import urllib.request
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,9 +27,6 @@ except Exception:
         user32.SetProcessDPIAware()
     except Exception:
         pass
-
-HELPER_URL = "http://127.0.0.1:47811"
-
 
 def is_admin() -> bool:
     """当前进程是否拥有管理员（高完整性）权限。"""
@@ -137,31 +132,7 @@ class WindowFrame:
 
 
 # --------------------------------------------------------------------------
-# Helper bridge
-# --------------------------------------------------------------------------
-def helper_alive() -> bool:
-    try:
-        req = urllib.request.Request(HELPER_URL + "/ping", data=b"{}",
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=1.0) as r:
-            return bool(json.loads(r.read().decode("utf-8")).get("ok"))
-    except Exception:
-        return False
-
-
-def _helper(path: str, payload: dict | None = None, timeout: float = 4.0) -> dict:
-    try:
-        data = json.dumps(payload or {}).encode("utf-8")
-        req = urllib.request.Request(HELPER_URL + path, data=data,
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except Exception as e:
-        return {"ok": False, "error": f"helper unreachable: {e}"}
-
-
-# --------------------------------------------------------------------------
-# Window lookup / focus
+# 窗口查找 / 焦点
 # --------------------------------------------------------------------------
 def find_endfield() -> int | None:
     hwnd = user32.FindWindowW("UnityWndClass", None)
@@ -222,11 +193,6 @@ def focus_window(hwnd: int | None = None) -> bool:
         return False
     if int(user32.GetForegroundWindow() or 0) == hwnd:
         return True
-    h = _helper("/focus", {"hwnd": hwnd})
-    if h.get("ok"):
-        time.sleep(0.06)
-        if int(user32.GetForegroundWindow() or 0) == hwnd:
-            return True
     user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     fg = user32.GetForegroundWindow()
     t_fg = user32.GetWindowThreadProcessId(fg, None) if fg else 0
@@ -331,26 +297,18 @@ def _mouse_input(flags):
 
 
 def move_to(screen_x: int, screen_y: int) -> None:
-    h = _helper("/move", {"x": int(screen_x), "y": int(screen_y)})
-    if not h.get("ok"):
-        user32.SetCursorPos(int(screen_x), int(screen_y))
+    user32.SetCursorPos(int(screen_x), int(screen_y))
 
 
 def click_screen(screen_x: int, screen_y: int, button: str = "left", clicks: int = 1,
-                 hold_ms: int = 35, ensure_foreground: bool = True) -> dict:
-    payload = {"x": int(screen_x), "y": int(screen_y), "button": button,
-               "clicks": int(clicks), "hold_ms": int(hold_ms),
-               "ensure_foreground": bool(ensure_foreground)}
-    h = _helper("/click", payload)
-    if h.get("ok"):
-        return {"ok": True, "via": "helper", "screen": [int(screen_x), int(screen_y)],
-                "foreground": is_foreground()}
+                 hold_ms: int = 35, ensure_foreground: bool = True,
+                 move_delay_ms: int = 30) -> dict:
     if not is_admin():
         # 终末地通常以管理员（高完整性）运行；普通权限的 SendInput 会被 UIPI 静默丢弃，
         # 这里必须明确报错，否则调用方会以为点击成功而无限重试。
         return {"ok": False, "via": "local", "screen": [int(screen_x), int(screen_y)],
-                "error": "点击需要管理员权限：请关闭后双击「启动AI助手.bat」并在 UAC 提示中点“是”，"
-                         "或以管理员身份运行终端/控制台"}
+                "error": "点击需要管理员权限：请关闭后以管理员身份重新启动本程序"
+                         "（双击「启动AI助手.bat」，或右键 EndfieldCardAgent.exe 选择“以管理员身份运行”）"}
     hwnd = find_endfield()
     if ensure_foreground:
         if hwnd and not is_foreground(hwnd):
@@ -360,14 +318,15 @@ def click_screen(screen_x: int, screen_y: int, button: str = "left", clicks: int
                     "error": f"无法把游戏窗口切到前台，已取消点击 (hwnd={hwnd})；请确认游戏未最小化且未被遮挡"}
     down, up = BUTTON_FLAGS.get(button, BUTTON_FLAGS["left"])
     user32.SetCursorPos(int(screen_x), int(screen_y))
-    time.sleep(0.03)
+    if int(move_delay_ms) > 0:
+        time.sleep(int(move_delay_ms) / 1000.0)
     try:
         for i in range(max(1, int(clicks))):
             _send_inputs([_mouse_input(down)])
             time.sleep(max(1, int(hold_ms)) / 1000.0)
             _send_inputs([_mouse_input(up)])
             if i + 1 < int(clicks):
-                time.sleep(0.06)
+                time.sleep(0.03)
     except Exception as e:
         return {"ok": False, "via": "local", "screen": [int(screen_x), int(screen_y)],
                 "error": f"发送鼠标输入失败：{e}"}
@@ -376,11 +335,13 @@ def click_screen(screen_x: int, screen_y: int, button: str = "left", clicks: int
 
 
 def click_frame(frame: WindowFrame, x: float, y: float, button: str = "left",
-                clicks: int = 1, ensure_foreground: bool = True) -> dict:
+                clicks: int = 1, ensure_foreground: bool = True,
+                hold_ms: int = 35, move_delay_ms: int = 30) -> dict:
     """按「截图内坐标」点击，使用该帧自带的窗口位置换算。"""
     sx, sy = frame.to_screen(x, y)
     return click_screen(sx, sy, button=button, clicks=clicks,
-                        ensure_foreground=ensure_foreground)
+                        hold_ms=hold_ms, ensure_foreground=ensure_foreground,
+                        move_delay_ms=move_delay_ms)
 
 
 def info() -> dict:
@@ -397,6 +358,5 @@ def info() -> dict:
         "is_foreground": is_foreground(hwnd),
         "cursor": [cur.x, cur.y],
         "screen": [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)],
-        "helper": helper_alive(),
         "admin": is_admin(),
     }

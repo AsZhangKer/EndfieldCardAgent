@@ -16,9 +16,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from mcp_server import actions, llm, nav, rules, vision, winio  # noqa: E402
+from mcp_server import actions, llm, nav, paths, rules, vision, winio  # noqa: E402
 from mcp_server.ocr import get_bridge  # noqa: E402
 
+ROOT = paths.app_dir()
+SHOTS = os.path.join(ROOT, "mcp_server", "shots")
 STATS = os.path.join(ROOT, "logs", "auto_play_stats.jsonl")
 STOP_NEXT_FILE = os.path.join(ROOT, "logs", ".stop_after_round")
 WIN_PHRASES = {"warlord": ("军阀胜利", "军阀获胜", "军 阀 胜 利"),
@@ -201,7 +203,7 @@ def play_round(round_no: int, max_play_s: float = 240.0, mode: str = "train",
                 # 上家牌没看清：存现场图并多等一会儿再读，别直接盲过
                 try:
                     cv2.imencode(".png", f.frame)[1].tofile(
-                        time.strftime("mcp_server/shots/unknown_target_%H%M%S.png"))
+                        os.path.join(SHOTS, time.strftime("unknown_target_%H%M%S.png")))
                 except Exception:
                     pass
                 time.sleep(0.30)
@@ -210,9 +212,10 @@ def play_round(round_no: int, max_play_s: float = 240.0, mode: str = "train",
                     counts = _read_counts_br(br, f.frame)
                     kind, payload, meta = _advice_for(st, counts=counts)
             if kind in ("play", "lead_fallback"):
-                res = actions.play_cards(payload if isinstance(payload, list) else [payload])
+                res = actions.play_cards(payload if isinstance(payload, list) else [payload],
+                                         cached_state=st, cached_frame=f)
                 if not res.get("ok"):
-                    time.sleep(0.12)
+                    time.sleep(0.06)
                     chk = vision.analyze_fast(winio.capture(require_foreground=False).frame)
                     if chk["phase"] == "playing" and chk["my_turn"]:
                         res = actions.play_cards(payload if isinstance(payload, list) else [payload])
@@ -231,12 +234,14 @@ def play_round(round_no: int, max_play_s: float = 240.0, mode: str = "train",
                                   "err": res.get("error"), "src": meta.get("src"),
                                   "reason": meta.get("reason"), "llm_ms": meta.get("ms"),
                                   "llm_err": meta.get("llm_err"),
+                                  "act_ms": res.get("ms"),
                                   "hand_n": st.get("n_hand"), "zones": st.get("zones")})
             if rec["n_actions"] <= 8 or not res.get("ok"):
                 _log(f"R{round_no} act#{rec['n_actions']} [{meta.get('src')}] {kind} {payload} "
                      f"{meta.get('reason') or meta.get('llm_err') or ''} -> ok={res.get('ok')} "
-                     f"hand {st.get('n_hand')}->{(res.get('after') or {}).get('n_hand')} {res.get('error') or ''}")
-            time.sleep(0.42)
+                     f"hand {st.get('n_hand')}->{(res.get('after') or {}).get('n_hand')} "
+                     f"act={res.get('ms')}ms {res.get('error') or ''}")
+            time.sleep(0.10)
             continue
         # 非出牌阶段：每 0.5s OCR 一次找结算/胜利
         now = time.time()
@@ -246,7 +251,7 @@ def play_round(round_no: int, max_play_s: float = 240.0, mode: str = "train",
                 try:
                     import cv2
                     cv2.imencode(".png", f.frame)[1].tofile(
-                        time.strftime("mcp_server/shots/menu_end_%H%M%S.png"))
+                        os.path.join(SHOTS, time.strftime("menu_end_%H%M%S.png")))
                 except Exception:
                     pass
                 _log(f"R{round_no} 进入菜单，最近OCR：{last_joined_ns[:160]!r}")
@@ -315,15 +320,23 @@ def play_round(round_no: int, max_play_s: float = 240.0, mode: str = "train",
 
 
 def main() -> int:
-    if os.name == "nt" and not winio.is_admin() and not winio.helper_alive():
+    if os.name == "nt" and not winio.is_admin():
         _log("错误：当前程序不是管理员权限，无法向以管理员权限运行的游戏窗口发送点击。")
-        _log("请关闭后双击「启动AI助手.bat」并在 UAC 提示中点“是”（会自动以管理员权限启动控制台）；")
-        _log("如果用命令行运行，请以管理员身份打开终端/终端程序后再执行本脚本。")
+        if paths.is_frozen():
+            _log("请关闭后双击 EndfieldCardAgent.exe，并在系统权限提示中点“是”（会自动以管理员权限启动）；")
+        else:
+            _log("请关闭后双击「启动AI助手.bat」（该脚本会自动以管理员权限启动控制台）；")
+        _log("如果用命令行直接运行自动对局，请以管理员身份打开终端后再执行。")
         return 2
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 5
     max_play = float(sys.argv[2]) if len(sys.argv) > 2 else 240.0
     mode = sys.argv[3] if len(sys.argv) > 3 else "train"
     os.makedirs(os.path.dirname(STATS), exist_ok=True)
+    os.makedirs(SHOTS, exist_ok=True)
+    try:
+        os.chdir(ROOT)
+    except OSError:
+        pass
     all_recs = []
     wins = 0
     known = 0
