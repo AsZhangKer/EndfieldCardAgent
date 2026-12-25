@@ -1070,10 +1070,52 @@ class AIConsole:
         self.root.destroy()
 
 
+def _is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _ensure_admin() -> bool:
+    """点击高权限游戏窗口需要管理员权限；非管理员时自动以 UAC 提权重启自身。
+
+    返回 True 表示当前进程已是管理员、可以继续；返回 False 表示已拉起提权实例
+    （当前进程应退出）或用户取消了 UAC（已弹窗说明）。
+    """
+    if os.name != "nt" or _is_admin():
+        return True
+    if os.environ.get("HD_CC_NO_ELEVATE") == "1":
+        return True
+    if os.environ.get("HD_CC_ELEVATED_TRY") == "1":
+        ctypes.windll.user32.MessageBoxW(
+            0, "启动失败：当前仍不是管理员权限。\n请右键「启动AI助手.bat」选择“以管理员身份运行”。",
+            "环带斗牌 AI 控制台", 0x10)
+        return False
+    os.environ["HD_CC_ELEVATED_TRY"] = "1"
+    script = os.path.abspath(__file__)
+    params = subprocess.list2cmdline([script, *sys.argv[1:]])
+    try:
+        r = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable, params, ROOT, 1)
+    except Exception:
+        r = 0
+    if r > 32:
+        return False  # 已启动管理员实例，原进程退出
+    ctypes.windll.user32.MessageBoxW(
+        0, "启动失败：点击游戏窗口需要管理员权限。\n"
+           "请双击「启动AI助手.bat」并在 UAC 提示中点“是”，\n"
+           "或右键「启动AI助手.bat」选择“以管理员身份运行”。",
+        "环带斗牌 AI 控制台", 0x10)
+    return False
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         app = AIConsole(selftest=True)
         app.run_selftest()
+        return 0
+    if not _ensure_admin():
         return 0
     app = AIConsole(selftest=False)
     app.root.mainloop()

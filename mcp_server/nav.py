@@ -54,6 +54,10 @@ def enter_game(mode: str = "train", timeout_s: float = 60.0) -> dict:
     last_phase = ""
     ocr_warm = False
     confirm_until = 0.0  # 确认训练模式后短暂冷却，避免过渡期重复点击
+    train_clicked = False
+    last_click_key = None
+    repeat_clicks = 0
+    click_error = ""
 
     while time.time() - t0 < timeout_s:
         if time.time() < confirm_until:
@@ -79,17 +83,43 @@ def enter_game(mode: str = "train", timeout_s: float = 60.0) -> dict:
         texts = [ln.text.replace(" ", "") for ln in lines]
         joined = "|".join(texts)
 
-        def tap_line(ln, what: str):
+        def fail_result(msg: str) -> dict:
+            return {"ok": False, "error": msg, "phase": phase, "actions": actions,
+                    "elapsed": round(time.time() - t0, 2)}
+
+        def tap_line(ln, what: str) -> bool:
+            nonlocal last_click_key, repeat_clicks, click_error
+            key = (what, int(ln.cx), int(ln.cy), joined[:100])
+            if key == last_click_key:
+                repeat_clicks += 1
+            else:
+                last_click_key = key
+                repeat_clicks = 1
+            if repeat_clicks >= 5:
+                click_error = (
+                    f"同一位置连续 {repeat_clicks} 次点击「{ln.text.strip()}」"
+                    f"({ln.cx},{ln.cy}) 后画面仍无变化；请确认已同意管理员权限(UAC)、"
+                    "游戏为 1600×900 窗口化且未被遮挡")
+                _log(click_error, "click_error", clicked=what, ok=False)
+                return False
             r = winio.click_frame(f, ln.cx, ln.cy)
             actions.append(what)
-            _log(f"点击「{ln.text.strip()}」({ln.cx},{ln.cy}) → {what}", "click", clicked=what)
-            return r
+            if not r.get("ok"):
+                click_error = str(r.get("error") or "未知错误")
+                _log(f"点击「{ln.text.strip()}」({ln.cx},{ln.cy}) 失败：{click_error}",
+                     "click_error", clicked=what, ok=False)
+                return False
+            _log(f"点击「{ln.text.strip()}」({ln.cx},{ln.cy}) → {what}（{r.get('via')}）",
+                 "click", clicked=what, via=r.get("via"))
+            return True
 
         # 1) 训练模式确认弹窗
         if "是否确认" in joined or "确认进入" in joined or "训练模式主要" in joined:
-            winio.click_frame(f, *CONFIRM_TRAIN_BTN)
+            r = winio.click_frame(f, *CONFIRM_TRAIN_BTN)
             actions.append("确认训练模式")
-            _log("弹窗确认进入训练模式", "click", clicked="确认训练模式")
+            if not r.get("ok"):
+                return fail_result(f"点击确认训练模式失败：{r.get('error') or '未知错误'}")
+            _log("弹窗确认进入训练模式", "click", clicked="确认训练模式", via=r.get("via"))
             confirm_until = time.time() + 1.6
             lines = []
             time.sleep(0.35)
@@ -97,7 +127,8 @@ def enter_game(mode: str = "train", timeout_s: float = 60.0) -> dict:
         # 2) 结算页：再来一局（train/pvp 都先试这个直接重开）
         ln = _find(lines, "再来一局")
         if ln is not None:
-            tap_line(ln, "再来一局")
+            if not tap_line(ln, "再来一局"):
+                return fail_result(f"点击「再来一局」失败：{click_error}")
             lines = []
             time.sleep(0.5)
             continue
@@ -107,13 +138,15 @@ def enter_game(mode: str = "train", timeout_s: float = 60.0) -> dict:
             hint = any(("幸运萝卜" in t or "妙趣游乐" in t or "游乐挑战" in t)
                        for ln_, t in zip(lines, texts) if ln_.cx > 420)
             if hint:
-                tap_line(ln_go, "前往活动")
+                if not tap_line(ln_go, "前往活动"):
+                    return fail_result(f"点击「前往活动」失败：{click_error}")
                 lines = []
                 time.sleep(0.5)
                 continue
             ln_lucky = _find(lines, "幸运萝卜", "妙趣游乐")
             if ln_lucky is not None:
-                tap_line(ln_lucky, "选择幸运萝卜活动")
+                if not tap_line(ln_lucky, "选择幸运萝卜活动"):
+                    return fail_result(f"点击「幸运萝卜」失败：{click_error}")
                 lines = []
                 time.sleep(0.4)
                 continue
@@ -131,35 +164,43 @@ def enter_game(mode: str = "train", timeout_s: float = 60.0) -> dict:
                 sub_txt = "".join(x.text.replace(" ", "") for x in br.ocr(sub, scale=1.6))
                 desc_ok = ("拓荒者" in sub_txt or "军阀" in sub_txt)
             if not desc_ok:
-                winio.click_frame(f, *RIGHT_CARD_BTN)
+                r = winio.click_frame(f, *RIGHT_CARD_BTN)
                 actions.append("点选 环带斗牌 卡片")
+                if not r.get("ok"):
+                    return fail_result(f"点击「环带斗牌」卡片失败：{r.get('error') or '未知错误'}")
                 _log("未确认选中环带斗牌（未见拓荒者/军阀说明），点击右侧卡片", "click",
-                     clicked="环带斗牌卡片")
+                     clicked="环带斗牌卡片", via=r.get("via"))
                 lines = []
                 time.sleep(0.45)
                 continue
-            ln_start = _find(lines, "开始匹配")
-            if mode == "train" and ln_train is not None:
-                tap_line(ln_train, "训练模式")
+            # 训练模式只点一次：选中后按钮文字仍会留在页面上，反复点会卡死在这里
+            if mode == "train" and ln_train is not None and not train_clicked:
+                if not tap_line(ln_train, "训练模式"):
+                    return fail_result(f"点击「训练模式」失败：{click_error}")
+                train_clicked = True
                 lines = []
                 time.sleep(0.5)
                 continue
+            ln_start = _find(lines, "开始匹配")
             if ln_start is not None:
-                tap_line(ln_start, "开始匹配")
+                if not tap_line(ln_start, "开始匹配"):
+                    return fail_result(f"点击「开始匹配」失败：{click_error}")
                 lines = []
                 time.sleep(0.6)
                 continue
         # 5) 环带斗牌活动页（含 开始匹配；排除组队参与）
         ln_start = _find(lines, "开始匹配", exclude=("组队参与",))
         if ln_start is not None:
-            tap_line(ln_start, "开始匹配")
+            if not tap_line(ln_start, "开始匹配"):
+                return fail_result(f"点击「开始匹配」失败：{click_error}")
             lines = []
             time.sleep(0.6)
             continue
         # 6) 活动中心列表：选 幸运萝卜
         ln_lucky = _find(lines, "幸运萝卜", "妙趣游乐")
         if ln_lucky is not None:
-            tap_line(ln_lucky, "选择幸运萝卜活动")
+            if not tap_line(ln_lucky, "选择幸运萝卜活动"):
+                return fail_result(f"点击「幸运萝卜」失败：{click_error}")
             lines = []
             time.sleep(0.4)
             continue

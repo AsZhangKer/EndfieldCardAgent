@@ -32,6 +32,14 @@ except Exception:
 
 HELPER_URL = "http://127.0.0.1:47811"
 
+
+def is_admin() -> bool:
+    """当前进程是否拥有管理员（高完整性）权限。"""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
 # ---- ctypes signatures ----
 user32.GetDC.restype = ctypes.c_void_p
 user32.GetDC.argtypes = [ctypes.c_void_p]
@@ -67,6 +75,8 @@ user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
+user32.SwitchToThisWindow.argtypes = [ctypes.c_void_p, wt.BOOL]
+user32.keybd_event.argtypes = [wt.BYTE, wt.BYTE, wt.DWORD, ctypes.c_size_t]
 
 SRCCOPY = 0x00CC0020
 CAPTUREBLT = 0x40000000
@@ -213,17 +223,32 @@ def focus_window(hwnd: int | None = None) -> bool:
     if int(user32.GetForegroundWindow() or 0) == hwnd:
         return True
     h = _helper("/focus", {"hwnd": hwnd})
-    if not h.get("ok"):
-        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        fg = user32.GetForegroundWindow()
-        t_fg = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-        t_me = kernel32.GetCurrentThreadId()
-        if t_fg:
-            user32.AttachThreadInput(t_me, t_fg, True)
-        user32.BringWindowToTop(hwnd)
-        user32.SetForegroundWindow(hwnd)
-        if t_fg:
-            user32.AttachThreadInput(t_me, t_fg, False)
+    if h.get("ok"):
+        time.sleep(0.06)
+        if int(user32.GetForegroundWindow() or 0) == hwnd:
+            return True
+    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    fg = user32.GetForegroundWindow()
+    t_fg = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    t_me = kernel32.GetCurrentThreadId()
+    if t_fg:
+        user32.AttachThreadInput(t_me, t_fg, True)
+    user32.BringWindowToTop(hwnd)
+    user32.SetForegroundWindow(hwnd)
+    if t_fg:
+        user32.AttachThreadInput(t_me, t_fg, False)
+    if int(user32.GetForegroundWindow() or 0) != hwnd:
+        # Windows 的前台锁可能拒绝 SetForegroundWindow；模拟一次 ALT 按键后再切，
+        # 仍失败则用 SwitchToThisWindow 兜底。
+        try:
+            user32.keybd_event(0x12, 0, 0, 0)   # ALT down
+            user32.keybd_event(0x12, 0, 2, 0)   # ALT up
+            user32.SetForegroundWindow(hwnd)
+            if int(user32.GetForegroundWindow() or 0) != hwnd:
+                user32.SwitchToThisWindow(hwnd, True)
+        except Exception:
+            pass
+    time.sleep(0.08)
     return int(user32.GetForegroundWindow() or 0) == hwnd
 
 
@@ -320,19 +345,32 @@ def click_screen(screen_x: int, screen_y: int, button: str = "left", clicks: int
     if h.get("ok"):
         return {"ok": True, "via": "helper", "screen": [int(screen_x), int(screen_y)],
                 "foreground": is_foreground()}
+    if not is_admin():
+        # 终末地通常以管理员（高完整性）运行；普通权限的 SendInput 会被 UIPI 静默丢弃，
+        # 这里必须明确报错，否则调用方会以为点击成功而无限重试。
+        return {"ok": False, "via": "local", "screen": [int(screen_x), int(screen_y)],
+                "error": "点击需要管理员权限：请关闭后双击「启动AI助手.bat」并在 UAC 提示中点“是”，"
+                         "或以管理员身份运行终端/控制台"}
     hwnd = find_endfield()
-    if ensure_foreground and hwnd and not is_foreground(hwnd):
-        focus_window(hwnd)
-        time.sleep(0.1)
+    if ensure_foreground:
+        if hwnd and not is_foreground(hwnd):
+            focus_window(hwnd)
+        if hwnd and not is_foreground(hwnd):
+            return {"ok": False, "via": "local", "screen": [int(screen_x), int(screen_y)],
+                    "error": f"无法把游戏窗口切到前台，已取消点击 (hwnd={hwnd})；请确认游戏未最小化且未被遮挡"}
     down, up = BUTTON_FLAGS.get(button, BUTTON_FLAGS["left"])
     user32.SetCursorPos(int(screen_x), int(screen_y))
     time.sleep(0.03)
-    for i in range(max(1, int(clicks))):
-        _send_inputs([_mouse_input(down)])
-        time.sleep(max(1, int(hold_ms)) / 1000.0)
-        _send_inputs([_mouse_input(up)])
-        if i + 1 < int(clicks):
-            time.sleep(0.06)
+    try:
+        for i in range(max(1, int(clicks))):
+            _send_inputs([_mouse_input(down)])
+            time.sleep(max(1, int(hold_ms)) / 1000.0)
+            _send_inputs([_mouse_input(up)])
+            if i + 1 < int(clicks):
+                time.sleep(0.06)
+    except Exception as e:
+        return {"ok": False, "via": "local", "screen": [int(screen_x), int(screen_y)],
+                "error": f"发送鼠标输入失败：{e}"}
     return {"ok": True, "via": "local", "screen": [int(screen_x), int(screen_y)],
             "foreground": is_foreground()}
 
@@ -360,4 +398,5 @@ def info() -> dict:
         "cursor": [cur.x, cur.y],
         "screen": [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)],
         "helper": helper_alive(),
+        "admin": is_admin(),
     }

@@ -315,6 +315,11 @@ def play_round(round_no: int, max_play_s: float = 240.0, mode: str = "train",
 
 
 def main() -> int:
+    if os.name == "nt" and not winio.is_admin() and not winio.helper_alive():
+        _log("错误：当前程序不是管理员权限，无法向以管理员权限运行的游戏窗口发送点击。")
+        _log("请关闭后双击「启动AI助手.bat」并在 UAC 提示中点“是”（会自动以管理员权限启动控制台）；")
+        _log("如果用命令行运行，请以管理员身份打开终端/终端程序后再执行本脚本。")
+        return 2
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 5
     max_play = float(sys.argv[2]) if len(sys.argv) > 2 else 240.0
     mode = sys.argv[3] if len(sys.argv) > 3 else "train"
